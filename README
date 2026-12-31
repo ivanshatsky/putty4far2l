@@ -1,3 +1,23 @@
+This branch adds support for the far2l terminal extensions to PuTTY on
+Windows. They let the far2l file manager, running on a remote server,
+receive all key combinations and share the local clipboard. They were
+originally added to PuTTY by Ivan Sorokin, in this repository:
+
+    https://github.com/unxed/putty4far2l
+
+Technical details of the extensions can be found here:
+
+    https://github.com/elfmz/far2l/blob/master/WinPort/FarTTY.h
+
+By default, PuTTY will ask before giving far2l access to the clipboard.
+You can change this in the Terminal > Features configuration panel.
+Allowing access lets the server read whatever is on your clipboard.
+
+When building with Visual Studio, the additional CMake option
+-DSTATIC_MSVC_CRT=ON links the C runtime library statically.
+
+---
+
 PuTTY source code README
 ========================
 

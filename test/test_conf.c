@@ -783,10 +783,10 @@ void test_simple(void)
     test_bool_simple(CONF_dec_om, "DECOriginMode", false);
     test_bool_simple(CONF_wrap_mode, "AutoWrapMode", true);
     test_bool_simple(CONF_lfhascr, "LFImpliesCR", false);
-    test_int_translated(CONF_cursor_type, "CurType", CURSOR_BLOCK,
+    test_int_translated(CONF_cursor_type, "CurType", CURSOR_UNDERLINE,
                         CURSOR_BLOCK, 0, CURSOR_UNDERLINE, 1,
                         CURSOR_VERTICAL_LINE, 2, -1);
-    test_bool_simple(CONF_blink_cur, "BlinkCur", false);
+    test_bool_simple(CONF_blink_cur, "BlinkCur", true);
     test_int_translated(CONF_beep, "Beep", 1,
                         BELL_DISABLED, 0, BELL_DEFAULT, 1, BELL_VISUAL, 2,
                         BELL_WAVEFILE, 3, BELL_PCSPEAKER, 4, -1);

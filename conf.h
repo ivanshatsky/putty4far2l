@@ -729,13 +729,13 @@ CONF_OPTION(lfhascr,
 )
 CONF_OPTION(cursor_type,
     VALUE_TYPE(INT),
-    DEFAULT_INT(0),
+    DEFAULT_INT(1), /* far2l fork: underline, where upstream has block */
     SAVE_KEYWORD("CurType"),
     STORAGE_ENUM(cursor_type),
 )
 CONF_OPTION(blink_cur,
     VALUE_TYPE(BOOL),
-    DEFAULT_BOOL(false),
+    DEFAULT_BOOL(true), /* far2l fork: upstream has false */
     SAVE_KEYWORD("BlinkCur"),
 )
 CONF_OPTION(beep,
