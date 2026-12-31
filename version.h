@@ -8,6 +8,6 @@
  * default stuff used for local development runs of 'make'.
  */
 
-#define TEXTVER "Unidentified build with far2l extensions support"
+#define TEXTVER "Version 0.85.1-dev with far2l extensions support"
 #define SSHVER "-Unidentified-Local-Build"
-#define BINARY_VERSION 0,0,0,0
+#define BINARY_VERSION 0,85,1,0
