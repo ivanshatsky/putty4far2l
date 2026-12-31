@@ -417,9 +417,13 @@ static INT_PTR CALLBACK AboutProc(HWND hwnd, UINT msg,
         char *text = dupprintf(
             "%s\r\n\r\n%s\r\n\r\n%s\r\n\r\n%s",
             appname, ver, buildinfo_text,
-            "\251 " SHORT_COPYRIGHT_DETAILS ". All rights reserved.");
+            "\xC2\xA9 " SHORT_COPYRIGHT_DETAILS ". All rights reserved.");
         sfree(buildinfo_text);
-        SetDlgItemText(hwnd, IDA_TEXT, text);
+        /* The copyright sign is in UTF-8, so don't depend on the system's
+         * default code page */
+        wchar_t *wtext = decode_utf8_to_wide_string(text);
+        SetDlgItemTextW(hwnd, IDA_TEXT, wtext);
+        sfree(wtext);
         MakeDlgItemBorderless(hwnd, IDA_TEXT);
         sfree(text);
         return 1;
