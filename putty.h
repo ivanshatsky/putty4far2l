@@ -1729,6 +1729,10 @@ struct Far2lWinVtable {
     /* Add data to the clipboard, without emptying it first */
     bool (*clip_set)(TermWin *, uint32_t format, ptrlen data);
     bool (*clip_get)(TermWin *, uint32_t format, strbuf *out);
+    /* Show a desktop notification, unless the user is already looking
+     * at this window. Strings are in UTF-8, untrusted, and not
+     * NUL-terminated. */
+    void (*notify)(TermWin *, ptrlen title, ptrlen text);
 };
 
 static inline bool win_setup_draw_ctx(TermWin *win)
@@ -2055,6 +2059,7 @@ void term_cancel_selection_drag(Terminal *);
 void term_lost_clipboard_ownership(Terminal *, int clipboard);
 void term_update(Terminal *);
 void term_invalidate(Terminal *);
+void term_invalidate_cursor(Terminal *);
 void term_blink(Terminal *, bool set_cursor);
 void term_do_paste(Terminal *, const wchar_t *, size_t);
 void term_nopaste(Terminal *);

@@ -1,6 +1,7 @@
 This branch adds support for the far2l terminal extensions to PuTTY on
 Windows. They let the far2l file manager, running on a remote server,
-receive all key combinations and share the local clipboard. They were
+receive all key combinations, share the local clipboard, change the
+shape of the cursor and show desktop notifications. They were
 originally added to PuTTY by Ivan Sorokin, in this repository:
 
     https://github.com/unxed/putty4far2l

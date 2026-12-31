@@ -82,6 +82,18 @@ typedef enum {
     OSCLIKE_SOS,
 } OscType;
 
+/*
+ * Cursor shapes requested via the far2l extensions. far2l only cares
+ * about being able to distinguish a small cursor from a big one, so
+ * the front end chooses what the small one looks like, based on the
+ * user's configuration.
+ */
+typedef enum Far2lCursor {
+    FAR2L_CURSOR_DEFAULT,              /* use the configured shape */
+    FAR2L_CURSOR_SMALL,                /* anything but a block */
+    FAR2L_CURSOR_BIG,                  /* a block */
+} Far2lCursor;
+
 struct terminal_tag {
 
     int compatibility_level;
@@ -210,6 +222,7 @@ struct terminal_tag {
     int far2l_clip_access;             /* SHARED_CLIPBOARD_xxx */
     bool far2l_clip_emptied;           /* since it was last opened? */
     int far2l_formats_registered;
+    Far2lCursor far2l_cursor;
 
     char id_string[1024];
 

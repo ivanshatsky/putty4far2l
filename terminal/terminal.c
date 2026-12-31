@@ -6563,6 +6563,23 @@ void term_invalidate(Terminal *term)
 }
 
 /*
+ * Mark just the displayed cursor as needing to be redrawn, because
+ * its shape has changed.
+ */
+void term_invalidate_cursor(Terminal *term)
+{
+    for (int i = 0; i < term->rows; i++) {
+        for (int j = 0; j < term->cols; j++) {
+            termchar *tc = &term->disptext[i]->chars[j];
+            if (tc->attr & (ATTR_ACTCURS | ATTR_PASCURS))
+                tc->attr |= ATTR_INVALID;
+        }
+    }
+
+    term_schedule_update(term);
+}
+
+/*
  * Paint the window in response to a WM_PAINT message.
  */
 void term_paint(Terminal *term,

@@ -883,6 +883,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 
 static void wgs_cleanup(WinGuiSeat *wgs)
 {
+    far2l_notify_remove(wgs);
     deinit_fonts(wgs);
     sfree(wgs->logpal);
     if (wgs->pal)
@@ -2226,7 +2227,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
         sfree(additional);
         return 0;
       }
+      case WM_FAR2L_NOTIFY:
+        far2l_notify_event(wgs, lParam);
+        return 0;
       case WM_DESTROY:
+        far2l_notify_remove(wgs);
         show_mouseptr(wgs, true);
         PostQuitMessage(0);
         return 0;
@@ -2891,6 +2896,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
         CreateCaret(hwnd, wgs->caretbm, wgs->font_width, wgs->font_height);
         ShowCaret(hwnd);
         flash_window(wgs, 0);               /* stop */
+        far2l_notify_remove(wgs);
         wgs->compose_state = 0;
         term_update(wgs->term);
         break;
@@ -3020,6 +3026,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
         sys_cursor_update(wgs);
         break;
       case WM_SIZE:
+        far2l_notify_check(wgs);
         resize_action = conf_get_int(wgs->conf, CONF_resize_action);
         term_notify_minimised(wgs->term, wParam == SIZE_MINIMIZED);
         {
@@ -3577,7 +3584,7 @@ static void do_text_internal(
     y += wgs->offset_height;
 
     if ((attr & ATTR_ACTCURS) &&
-        (wgs->cursor_type == CURSOR_BLOCK || wgs->term->big_cursor)) {
+        (far2l_cursor_type(wgs) == CURSOR_BLOCK || wgs->term->big_cursor)) {
         truecolour.fg = truecolour.bg = optionalrgb_none;
         attr &= ~(ATTR_REVERSE|ATTR_BLINK|ATTR_COLOURS|ATTR_DIM);
         /* cursor fg and bg */
@@ -3968,7 +3975,7 @@ static void wintw_draw_cursor(
     WinGuiSeat *wgs = container_of(tw, WinGuiSeat, termwin);
     int fnt_width;
     int char_width;
-    int ctype = wgs->cursor_type;
+    int ctype = far2l_cursor_type(wgs);
 
     lattr &= LATTR_MODE;
 

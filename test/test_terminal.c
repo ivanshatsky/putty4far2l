@@ -68,6 +68,7 @@ static bool mock_clip_available(TermWin *win, uint32_t format);
 static bool mock_clip_empty(TermWin *win);
 static bool mock_clip_set(TermWin *win, uint32_t format, ptrlen data);
 static bool mock_clip_get(TermWin *win, uint32_t format, strbuf *out);
+static void mock_notify(TermWin *win, ptrlen title, ptrlen text);
 
 static const Far2lWinVtable mock_far2l_vt = {
     .clip_ask = mock_clip_ask,
@@ -76,6 +77,7 @@ static const Far2lWinVtable mock_far2l_vt = {
     .clip_empty = mock_clip_empty,
     .clip_set = mock_clip_set,
     .clip_get = mock_clip_get,
+    .notify = mock_notify,
 };
 
 static const TermWinVtable mock_termwin_vt = {
@@ -202,6 +204,13 @@ static bool mock_clip_get(TermWin *win, uint32_t format, strbuf *out)
     put_fmt(mk->clip_log, "get(%x);", (unsigned)format);
     put_dataz(out, "secret");
     return true;
+}
+
+static void mock_notify(TermWin *win, ptrlen title, ptrlen text)
+{
+    Mock *mk = container_of(win, Mock, tw);
+    put_fmt(mk->clip_log, "notify(%.*s,%.*s);", PTRLEN_PRINTF(title),
+            PTRLEN_PRINTF(text));
 }
 
 static void reset(Mock *mk)
@@ -831,7 +840,57 @@ static void test_far2l(Mock *mk)
     FAR2L_REQUEST("p\x07");
     FAR2L_REPLY("\0\x18\x07");
 
+    /* Cursor shapes, which revert when far2l exits or the terminal is
+     * reset. Only the cell containing the cursor should be redrawn. */
+    far2l_start(mk, SHARED_CLIPBOARD_ENABLED);
+    IEQUAL(mk->term->far2l_cursor, FAR2L_CURSOR_DEFAULT);
+    for (int i = 0; i < mk->term->rows; i++)
+        for (int j = 0; j < mk->term->cols; j++)
+            mk->term->disptext[i]->chars[j].attr = ATTR_DEFAULT;
+    mk->term->disptext[2]->chars[3].attr = ATTR_DEFAULT | ATTR_ACTCURS;
+    FAR2L_REQUEST("\x0Fh\0");
+    SEQUAL(mk->sent->s, "");
+    IEQUAL(mk->term->far2l_cursor, FAR2L_CURSOR_SMALL);
+    IEQUAL(mk->term->disptext[2]->chars[3].attr & ATTR_INVALID, ATTR_INVALID);
+    IEQUAL(mk->term->disptext[2]->chars[4].attr, ATTR_DEFAULT);
+    FAR2L_REQUEST("\x63h\x01");
+    FAR2L_REPLY("\x01");
+    IEQUAL(mk->term->far2l_cursor, FAR2L_CURSOR_BIG);
+    FAR2L_REQUEST("h\0");               /* height missing */
+    IEQUAL(mk->term->far2l_cursor, FAR2L_CURSOR_BIG);
+    term_datapl(mk->term, PTRLEN_LITERAL("\033_far2l0\007"));
+    IEQUAL(mk->term->far2l_cursor, FAR2L_CURSOR_DEFAULT);
+    far2l_start(mk, SHARED_CLIPBOARD_ENABLED);
+    FAR2L_REQUEST("\x63h\0");
+    term_pwron(mk->term, true);
+    IEQUAL(mk->term->far2l_cursor, FAR2L_CURSOR_DEFAULT);
+
+    /* Notifications, which don't need permission to use the clipboard */
+    far2l_start(mk, SHARED_CLIPBOARD_DISABLED);
+    FAR2L_REQUEST("text\x04\0\0\0title\x05\0\0\0n\0");
+    SEQUAL(mk->sent->s, "");
+    SEQUAL(mk->clip_log->s, "notify(title,text);");
+    FAR2L_REQUEST("text\x05\0\0\0title\x05\0\0\0n\x01");
+    FAR2L_REPLY("\x01");
+    SEQUAL(mk->clip_log->s, "");
+    FAR2L_REQUEST("text\x04\0\0\0title\xFF\xFF\xFF\xFFn\x01");
+    FAR2L_REPLY("\x01");
+    SEQUAL(mk->clip_log->s, "");
+
+    /* A front end without support shouldn't claim to have it */
+    far2l_start(mk, SHARED_CLIPBOARD_ENABLED);
+    reset(mk);
+    strbuf_clear(mk->sent);
+    TermWinVtable unsupported_vt = mock_termwin_vt;
+    unsupported_vt.far2l = NULL;
+    mk->tw.vt = &unsupported_vt;
+    term_datapl(mk->term, PTRLEN_LITERAL("\033_far2l1\007"));
+    SEQUAL(mk->sent->s, "");
+    IEQUAL(mk->term->far2l_enabled, false);
+    mk->tw.vt = &mock_termwin_vt;
+
     /* Sending an input event */
+    far2l_start(mk, SHARED_CLIPBOARD_ENABLED);
     strbuf_clear(mk->sent);
     far2l_send_event(mk->term, PTRLEN_LITERAL("abc"));
     SEQUAL(mk->sent->s, "\033_f2lYWJj\007");

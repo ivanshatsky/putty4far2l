@@ -1,7 +1,7 @@
 /*
  * far2l.c: the Windows half of the far2l terminal extensions, i.e.
- * access to the clipboard, and encoding of keyboard events. See
- * terminal/far2l.c for the protocol.
+ * access to the clipboard, desktop notifications, cursor shapes, and
+ * encoding of keyboard events. See terminal/far2l.c for the protocol.
  *
  * Based on the original implementation by Ivan Sorokin (unxed) in
  * https://github.com/unxed/putty4far2l, with clipboard fixes by
@@ -15,6 +15,9 @@
 #include "putty.h"
 #include "terminal.h"
 #include "win-gui-seat.h"
+#include "putty-rc.h"
+
+#include <shellapi.h>
 
 /* Smallest id returned by RegisterClipboardFormat */
 #define CF_REGISTERED_MIN 0xC000
@@ -227,6 +230,145 @@ static bool far2l_clip_get(TermWin *tw, uint32_t format, strbuf *out)
     return ok;
 }
 
+/*
+ * Desktop notifications.
+ *
+ * To show one of these we must have an icon in the system tray. We
+ * create that for the first notification, and leave it there until the
+ * user returns to the PuTTY window, so that they can still tell which
+ * session wanted them if they were away when the message was visible.
+ */
+#define NOTIFY_ICON_ID 1
+#define NOTIFY_MIN_INTERVAL 1000       /* ms */
+
+static void notify_init(WinGuiSeat *wgs, NOTIFYICONDATAW *nid)
+{
+    memset(nid, 0, sizeof(*nid));
+    nid->cbSize = sizeof(*nid);
+    nid->hWnd = wgs->term_hwnd;
+    nid->uID = NOTIFY_ICON_ID;
+}
+
+/* Copy a string into a fixed-size buffer, truncating it if necessary,
+ * but not in the middle of a surrogate pair */
+static void copy_truncated(wchar_t *out, size_t outsize, const wchar_t *in)
+{
+    size_t len = wcslen(in);
+    if (len > outsize - 1) {
+        len = outsize - 1;
+        if (IS_HIGH_SURROGATE(in[len-1]))
+            len--;
+    }
+    memcpy(out, in, len * sizeof(wchar_t));
+    out[len] = L'\0';
+}
+
+static void copy_truncated_utf8(wchar_t *out, size_t outsize, ptrlen in)
+{
+    char *utf8 = mkstr(in);
+    wchar_t *wide = decode_utf8_to_wide_string(utf8);
+    copy_truncated(out, outsize, wide);
+    sfree(wide);
+    sfree(utf8);
+}
+
+static bool user_is_here(WinGuiSeat *wgs)
+{
+    /* A minimised window can still count as the foreground one, if
+     * there was nothing else to switch to. */
+    return (GetForegroundWindow() == wgs->term_hwnd &&
+            !IsIconic(wgs->term_hwnd));
+}
+
+static void far2l_notify(TermWin *tw, ptrlen title, ptrlen text)
+{
+    WinGuiSeat *wgs = container_of(tw, WinGuiSeat, termwin);
+
+    if (user_is_here(wgs))
+        return;
+
+    /* Don't let the server flood the desktop */
+    DWORD now = GetTickCount();
+    if (wgs->far2l_notify_icon &&
+        now - wgs->far2l_notify_time < NOTIFY_MIN_INTERVAL)
+        return;
+
+    NOTIFYICONDATAW nid;
+    notify_init(wgs, &nid);
+    nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_INFO;
+    nid.uCallbackMessage = WM_FAR2L_NOTIFY;
+    nid.hIcon = LoadIcon(hinst, MAKEINTRESOURCE(IDI_MAINICON));
+    nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+    if (wgs->window_name)
+        copy_truncated(nid.szTip, lenof(nid.szTip), wgs->window_name);
+    copy_truncated_utf8(nid.szInfoTitle, lenof(nid.szInfoTitle), title);
+    copy_truncated_utf8(nid.szInfo, lenof(nid.szInfo), text);
+    if (!nid.szInfo[0]) {
+        /* Windows shows nothing at all if the main text is empty */
+        copy_truncated(nid.szInfo, lenof(nid.szInfo), nid.szInfoTitle);
+        nid.szInfoTitle[0] = L'\0';
+        if (!nid.szInfo[0])
+            return;
+    }
+
+    /* If we think we already have an icon, that could still fail, if
+     * Explorer has restarted since. */
+    bool ok = wgs->far2l_notify_icon && Shell_NotifyIconW(NIM_MODIFY, &nid);
+    if (!ok)
+        ok = Shell_NotifyIconW(NIM_ADD, &nid);
+    wgs->far2l_notify_icon = ok;
+    wgs->far2l_notify_time = now;
+}
+
+void far2l_notify_remove(WinGuiSeat *wgs)
+{
+    if (wgs->far2l_notify_icon) {
+        NOTIFYICONDATAW nid;
+        notify_init(wgs, &nid);
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+        wgs->far2l_notify_icon = false;
+    }
+}
+
+/*
+ * Called when the window might have been restored after being
+ * minimised. If it was the foreground window all along, then we won't
+ * get WM_SETFOCUS.
+ */
+void far2l_notify_check(WinGuiSeat *wgs)
+{
+    if (wgs->far2l_notify_icon && user_is_here(wgs))
+        far2l_notify_remove(wgs);
+}
+
+void far2l_notify_event(WinGuiSeat *wgs, LPARAM lParam)
+{
+    if (lParam == NIN_BALLOONUSERCLICK || lParam == WM_LBUTTONUP) {
+        /* Go to the window that the notification came from */
+        if (IsIconic(wgs->term_hwnd))
+            ShowWindow(wgs->term_hwnd, SW_RESTORE);
+        SetForegroundWindow(wgs->term_hwnd);
+        far2l_notify_remove(wgs);
+    }
+}
+
+/*
+ * Return the shape of cursor to display, which is the configured one
+ * unless far2l has asked for something else.
+ */
+int far2l_cursor_type(WinGuiSeat *wgs)
+{
+    switch (wgs->term->far2l_cursor) {
+      case FAR2L_CURSOR_BIG:
+        return CURSOR_BLOCK;
+      case FAR2L_CURSOR_SMALL:
+        return (wgs->cursor_type == CURSOR_BLOCK ? CURSOR_UNDERLINE :
+                wgs->cursor_type);
+      default:
+        return wgs->cursor_type;
+    }
+}
+
 const Far2lWinVtable windows_far2l_vt = {
     .clip_ask = far2l_clip_ask,
     .clip_register_format = far2l_clip_register_format,
@@ -234,6 +376,7 @@ const Far2lWinVtable windows_far2l_vt = {
     .clip_empty = far2l_clip_empty,
     .clip_set = far2l_clip_set,
     .clip_get = far2l_clip_get,
+    .notify = far2l_notify,
 };
 
 /*

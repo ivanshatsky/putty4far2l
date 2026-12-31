@@ -104,6 +104,14 @@ void far2l_send_event(Terminal *term, ptrlen event)
     far2l_send(term, "\033_f2l", event);
 }
 
+static void set_cursor(Terminal *term, Far2lCursor cursor)
+{
+    if (term->far2l_cursor != cursor) {
+        term->far2l_cursor = cursor;
+        term_invalidate_cursor(term);
+    }
+}
+
 /*
  * Forget everything about the current far2l session, on terminal
  * reset or reconfiguration.
@@ -111,6 +119,7 @@ void far2l_send_event(Terminal *term, ptrlen event)
 void far2l_reset(Terminal *term)
 {
     term->far2l_enabled = false;
+    set_cursor(term, FAR2L_CURSOR_DEFAULT);
     far2l_reset_clipboard(term);
 }
 
@@ -266,6 +275,28 @@ static void do_request(Terminal *term, ptrlen payload)
             put_byte(reply, 24);
             break;
 
+          case 'h': {                  /* set cursor height */
+            /*
+             * The height is a percentage. far2l uses this to show
+             * whether its editor is in insert or overtype mode. This
+             * is the same threshold it uses itself when translating
+             * to other terminals' cursor control sequences.
+             */
+            unsigned char height = pop_byte(st);
+            if (!st->err)
+                set_cursor(term, height < 30 ? FAR2L_CURSOR_SMALL :
+                           FAR2L_CURSOR_BIG);
+            break;
+          }
+
+          case 'n': {                  /* desktop notification */
+            ptrlen title = pop_data(st, pop_uint32(st));
+            ptrlen text = pop_data(st, pop_uint32(st));
+            if (!st->err)
+                term->win->vt->far2l->notify(term->win, title, text);
+            break;
+          }
+
           default:
             /*
              * Everything else is unsupported. Many of these commands
@@ -296,15 +327,22 @@ void far2l_apc(Terminal *term, ptrlen apc)
     if (!ptrlen_startswith(apc, PTRLEN_LITERAL(FAR2L_APC_PREFIX), &apc))
         return;
 
+    /* If this front end has no support for the extensions, don't tell
+     * the client we have them */
+    if (!term->win->vt->far2l)
+        return;
+
     if (ptrlen_startswith(apc, PTRLEN_LITERAL("1"), NULL)) {
         static const char ack[] = "\033_far2lok\007";
         term->far2l_enabled = true;
+        set_cursor(term, FAR2L_CURSOR_DEFAULT);
         if (term->far2l_clip_access != SHARED_CLIPBOARD_DISABLED)
             far2l_reset_clipboard(term);
         if (term->ldisc)
             ldisc_send(term->ldisc, ack, sizeof(ack) - 1, false);
     } else if (ptrlen_startswith(apc, PTRLEN_LITERAL("0"), NULL)) {
         term->far2l_enabled = false;
+        set_cursor(term, FAR2L_CURSOR_DEFAULT);
         if (term->far2l_clip_access != SHARED_CLIPBOARD_DISABLED)
             far2l_reset_clipboard(term);
     } else if (ptrlen_startswith(apc, PTRLEN_LITERAL(":"), &apc)) {

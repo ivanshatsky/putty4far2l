@@ -146,6 +146,9 @@ struct WinGuiSeat {
     WPARAM last_wm_mousemove_wParam, last_wm_ncmousemove_wParam;
     LPARAM last_wm_mousemove_lParam, last_wm_ncmousemove_lParam;
     wchar_t pending_surrogate;
+
+    bool far2l_notify_icon;            /* is there one in the system tray? */
+    DWORD far2l_notify_time;
 };
 
 extern const LogPolicyVtable win_gui_logpolicy_vt; /* in dialog.c */
@@ -154,6 +157,11 @@ extern const LogPolicyVtable win_gui_logpolicy_vt; /* in dialog.c */
 extern const Far2lWinVtable windows_far2l_vt;
 bool far2l_key_event(WinGuiSeat *wgs, UINT message, WPARAM wParam,
                      LPARAM lParam);
+int far2l_cursor_type(WinGuiSeat *wgs);
+#define WM_FAR2L_NOTIFY (WM_APP + 9)   /* event on our system tray icon */
+void far2l_notify_event(WinGuiSeat *wgs, LPARAM lParam);
+void far2l_notify_remove(WinGuiSeat *wgs);
+void far2l_notify_check(WinGuiSeat *wgs);
 
 static inline void wgs_link(WinGuiSeat *wgs)
 {
