@@ -17,6 +17,10 @@ Allowing access lets the server read whatever is on your clipboard.
 When building with Visual Studio, the additional CMake option
 -DSTATIC_MSVC_CRT=ON links the C runtime library statically.
 
+To build for Windows XP, use a 32-bit GCC that links against msvcrt.dll,
+such as the one in the MSYS2 package mingw-w64-i686-gcc. Builds linked
+against the newer Universal C Runtime won't start there.
+
 ---
 
 PuTTY source code README
