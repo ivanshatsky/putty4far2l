@@ -189,10 +189,27 @@ struct terminal_tag {
 #define ANSI(x,y)       ((x)+((y)*256))
 #define ANSI_QUE(x)     ANSI(x,1)
 
+    /*
+     * osc_string normally has room for OSC_STR_MAX characters plus a
+     * NUL, and anything beyond that is discarded. But far2l sends
+     * whole clipboards in APC sequences, so for those we let it grow,
+     * within reason. (An overlong one is dropped, not truncated,
+     * because its command is at the end.)
+     */
 #define OSC_STR_MAX 2048
+#define FAR2L_APC_PREFIX "far2l"
+#define FAR2L_APC_MAX (64 * 1024 * 1024)
     OscType osc_type;
     int osc_strlen;
-    char osc_string[OSC_STR_MAX + 1];
+    int osc_size;                      /* excludes space for the NUL */
+    bool osc_overflow;
+    char *osc_string;
+
+    /* State of the far2l terminal extensions: see far2l.c */
+    bool far2l_enabled;
+    int far2l_clip_access;             /* SHARED_CLIPBOARD_xxx */
+    bool far2l_clip_emptied;           /* since it was last opened? */
+    int far2l_formats_registered;
 
     char id_string[1024];
 
@@ -619,6 +636,14 @@ enum {
     LINEEDIT_FLAGS(DEFINE_FLAG_BIT)
     #undef DEFINE_FLAG_BIT
 };
+
+/*
+ * far2l terminal extensions, in far2l.c.
+ */
+void far2l_reset(Terminal *term);
+void far2l_reset_clipboard(Terminal *term);
+void far2l_apc(Terminal *term, ptrlen apc);
+void far2l_send_event(Terminal *term, ptrlen event);
 
 termline *term_get_line(Terminal *term, int y);
 void term_release_line(termline *line);

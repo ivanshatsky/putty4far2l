@@ -202,6 +202,7 @@ static const TermWinVtable windows_termwin_vt = {
     .palette_set = wintw_palette_set,
     .palette_get_overrides = wintw_palette_get_overrides,
     .unthrottle = wintw_unthrottle,
+    .far2l = &windows_far2l_vt,
 };
 
 static HICON trust_icon = INVALID_HANDLE_VALUE;
@@ -3234,6 +3235,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
          * number noise.
          */
         noise_ultralight(NOISE_SOURCE_KEY, lParam);
+
+        if (far2l_key_event(wgs, message, wParam, lParam))
+            return 0;
 
         /*
          * We don't do TranslateMessage since it disassociates the

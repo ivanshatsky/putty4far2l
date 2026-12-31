@@ -913,6 +913,11 @@ CONF_OPTION(no_bracketed_paste,
     DEFAULT_BOOL(false),
     SAVE_KEYWORD("DisableBracketedPaste"),
 )
+CONF_OPTION(shared_clipboard, /* clipboard access via far2l extensions */
+    VALUE_TYPE(INT),
+    DEFAULT_INT(SHARED_CLIPBOARD_ASK),
+    SAVE_KEYWORD("SharedClipboard"),
+)
 
 /* Colour options */
 CONF_OPTION(ansi_colour,

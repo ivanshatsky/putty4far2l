@@ -488,6 +488,14 @@ enum {
 };
 
 enum {
+    /* Clipboard access via far2l extensions (CONF_shared_clipboard).
+     * These values are used in saved sessions. */
+    SHARED_CLIPBOARD_DISABLED = 0,
+    SHARED_CLIPBOARD_ENABLED = 1,
+    SHARED_CLIPBOARD_ASK = 2
+};
+
+enum {
     FQ_DEFAULT, FQ_ANTIALIASED, FQ_NONANTIALIASED, FQ_CLEARTYPE
 };
 
@@ -1701,6 +1709,26 @@ struct TermWinVtable {
      * output has reduced. (Front ends will likely pass this straight
      * on to backend_unthrottle.) */
     void (*unthrottle)(TermWin *, size_t bufsize);
+
+    /* Clipboard access for the far2l terminal extensions. NULL if this
+     * front end doesn't support it. */
+    const Far2lWinVtable *far2l;
+};
+
+/*
+ * Clipboard formats are identified by the numbers used in the far2l
+ * protocol, which are based on the Windows ones.
+ */
+struct Far2lWinVtable {
+    /* Ask the user whether to permit access to the clipboard */
+    bool (*clip_ask)(TermWin *);
+    /* Return a number for a named format, or 0 on failure */
+    uint32_t (*clip_register_format)(TermWin *, const char *name);
+    bool (*clip_available)(TermWin *, uint32_t format);
+    bool (*clip_empty)(TermWin *);
+    /* Add data to the clipboard, without emptying it first */
+    bool (*clip_set)(TermWin *, uint32_t format, ptrlen data);
+    bool (*clip_get)(TermWin *, uint32_t format, strbuf *out);
 };
 
 static inline bool win_setup_draw_ctx(TermWin *win)

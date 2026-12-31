@@ -37,6 +37,14 @@ typedef struct Mock {
 
     bool any_test_failed;
 
+    /* For testing the far2l extensions */
+    strbuf *sent;                      /* data sent to the server */
+    strbuf *clip_log;                  /* clipboard operations performed */
+    bool clip_answer;                  /* what the user says when asked */
+    Ldisc *ldisc;
+    Seat seat;
+    Backend backend;
+
     TermWin tw;
 } Mock;
 
@@ -54,6 +62,22 @@ static void mock_palette_get_overrides(TermWin *tw, Terminal *term) {}
 static void mock_set_title(TermWin *win, const char *title, int codepage);
 static void mock_set_icon_title(TermWin *win, const char *title, int cp) {}
 
+static bool mock_clip_ask(TermWin *win);
+static uint32_t mock_clip_register_format(TermWin *win, const char *name);
+static bool mock_clip_available(TermWin *win, uint32_t format);
+static bool mock_clip_empty(TermWin *win);
+static bool mock_clip_set(TermWin *win, uint32_t format, ptrlen data);
+static bool mock_clip_get(TermWin *win, uint32_t format, strbuf *out);
+
+static const Far2lWinVtable mock_far2l_vt = {
+    .clip_ask = mock_clip_ask,
+    .clip_register_format = mock_clip_register_format,
+    .clip_available = mock_clip_available,
+    .clip_empty = mock_clip_empty,
+    .clip_set = mock_clip_set,
+    .clip_get = mock_clip_get,
+};
+
 static const TermWinVtable mock_termwin_vt = {
     .setup_draw_ctx = mock_setup_draw_ctx,
     .draw_text = mock_draw_text,
@@ -64,6 +88,32 @@ static const TermWinVtable mock_termwin_vt = {
     .set_raw_mouse_mode_pointer = mock_set_raw_mouse_mode_pointer,
     .palette_set = mock_palette_set,
     .palette_get_overrides = mock_palette_get_overrides,
+    .far2l = &mock_far2l_vt,
+};
+
+static void mock_backend_send(Backend *be, const char *buf, size_t len)
+{
+    Mock *mk = container_of(be, Mock, backend);
+    put_data(mk->sent, buf, len);
+}
+static size_t mock_backend_sendbuffer(Backend *be) { return 0; }
+static bool mock_backend_sendok(Backend *be) { return true; }
+static bool mock_backend_ldisc_option_state(Backend *be, int option)
+{ return false; }
+static void mock_backend_provide_ldisc(Backend *be, Ldisc *ldisc) {}
+
+static const BackendVtable mock_backend_vt = {
+    .send = mock_backend_send,
+    .sendbuffer = mock_backend_sendbuffer,
+    .sendok = mock_backend_sendok,
+    .ldisc_option_state = mock_backend_ldisc_option_state,
+    .provide_ldisc = mock_backend_provide_ldisc,
+};
+
+/* Only the methods that ldisc.c might call */
+static const SeatVtable mock_seat_vt = {
+    .output = nullseat_output,
+    .echoedit_update = nullseat_echoedit_update,
 };
 
 static Mock *mock_new(void)
@@ -79,8 +129,12 @@ static Mock *mock_new(void)
 
     mk->context = strbuf_new();
     mk->title = strbuf_new();
+    mk->sent = strbuf_new();
+    mk->clip_log = strbuf_new();
 
     mk->tw.vt = &mock_termwin_vt;
+    mk->seat.vt = &mock_seat_vt;
+    mk->backend.vt = &mock_backend_vt;
 
     return mk;
 }
@@ -88,9 +142,12 @@ static Mock *mock_new(void)
 static void mock_free(Mock *mk)
 {
     strbuf_free(mk->context);
+    ldisc_free(mk->ldisc);
     conf_free(mk->conf);
     term_free(mk->term);
     strbuf_free(mk->title);
+    strbuf_free(mk->sent);
+    strbuf_free(mk->clip_log);
     sfree(mk);
 }
 
@@ -99,6 +156,52 @@ static void mock_set_title(TermWin *win, const char *title, int codepage)
     Mock *mk = container_of(win, Mock, tw);
     strbuf_clear(mk->title);
     put_dataz(mk->title, title);
+}
+
+static bool mock_clip_ask(TermWin *win)
+{
+    Mock *mk = container_of(win, Mock, tw);
+    put_dataz(mk->clip_log, "ask;");
+    return mk->clip_answer;
+}
+
+static uint32_t mock_clip_register_format(TermWin *win, const char *name)
+{
+    Mock *mk = container_of(win, Mock, tw);
+    put_fmt(mk->clip_log, "register(%s);", name);
+    return 0xC123;
+}
+
+static bool mock_clip_available(TermWin *win, uint32_t format)
+{
+    return format == 1;
+}
+
+static bool mock_clip_empty(TermWin *win)
+{
+    Mock *mk = container_of(win, Mock, tw);
+    put_dataz(mk->clip_log, "empty;");
+    return true;
+}
+
+static bool mock_clip_set(TermWin *win, uint32_t format, ptrlen data)
+{
+    Mock *mk = container_of(win, Mock, tw);
+    if (data.len > 100)
+        put_fmt(mk->clip_log, "set(%x,len=%d);", (unsigned)format,
+                (int)data.len);
+    else
+        put_fmt(mk->clip_log, "set(%x,%.*s);", (unsigned)format,
+                PTRLEN_PRINTF(data));
+    return true;
+}
+
+static bool mock_clip_get(TermWin *win, uint32_t format, strbuf *out)
+{
+    Mock *mk = container_of(win, Mock, tw);
+    put_fmt(mk->clip_log, "get(%x);", (unsigned)format);
+    put_dataz(out, "secret");
+    return true;
 }
 
 static void reset(Mock *mk)
@@ -524,15 +627,227 @@ static void test_wintitle(Mock *mk)
     SEQUAL(mk->title->s, "bar");
 }
 
+/*
+ * Send a far2l request, whose payload is given as a string literal so
+ * that it can contain NULs, and check the reply. Payloads read
+ * backwards: the last byte is the request id, and the one before it is
+ * the command.
+ */
+static void far2l_request_pl(Mock *mk, ptrlen payload)
+{
+    strbuf_clear(mk->sent);
+    strbuf_clear(mk->clip_log);
+    strbuf *req = strbuf_new();
+    put_dataz(req, "\033_far2l:");
+    base64_encode_bs(BinarySink_UPCAST(req), payload, 0);
+    put_byte(req, '\007');
+    term_datapl(mk->term, ptrlen_from_strbuf(req));
+    strbuf_free(req);
+}
+
+static void check_far2l_reply(Mock *mk, const char *file, int line,
+                              ptrlen expected)
+{
+    strbuf *sb = strbuf_new();
+    put_dataz(sb, "\033_far2l");
+    base64_encode_bs(BinarySink_UPCAST(sb), expected, 0);
+    put_byte(sb, '\007');
+    check_sequal(mk, file, line, mk->sent->s, sb->s);
+    strbuf_free(sb);
+}
+
+#define FAR2L_REQUEST(lit) far2l_request_pl(mk, PTRLEN_LITERAL(lit))
+#define FAR2L_REPLY(lit) \
+    check_far2l_reply(mk, __FILE__, __LINE__, PTRLEN_LITERAL(lit))
+#define ZERO16 "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+
+static void far2l_start(Mock *mk, int clip_access)
+{
+    conf_set_int(mk->conf, CONF_shared_clipboard, clip_access);
+    term_reconfig(mk->term, mk->conf);
+    reset(mk);
+    strbuf_clear(mk->sent);
+    strbuf_clear(mk->clip_log);
+    term_datapl(mk->term, PTRLEN_LITERAL("\033_far2l1\033\\"));
+}
+
+static void test_far2l(Mock *mk)
+{
+    mk->ucsdata->line_codepage = CP_UTF8;
+
+    /* Ignore requests before the extensions are enabled, and other
+     * people's APC sequences */
+    reset(mk);
+    IEQUAL(mk->term->far2l_enabled, false);
+    FAR2L_REQUEST("p\x07");
+    SEQUAL(mk->sent->s, "");
+    term_datapl(mk->term, PTRLEN_LITERAL("\033_Gunrelated\033\\"));
+    SEQUAL(mk->sent->s, "");
+
+    /* Enable, disable, and reset. None of it should be displayed. */
+    far2l_start(mk, SHARED_CLIPBOARD_ENABLED);
+    SEQUAL(mk->sent->s, "\033_far2lok\007");
+    IEQUAL(mk->term->far2l_enabled, true);
+    IEQUAL(mk->term->curs.x, 0);
+    term_datapl(mk->term, PTRLEN_LITERAL("\033_far2l0\007"));
+    IEQUAL(mk->term->far2l_enabled, false);
+    far2l_start(mk, SHARED_CLIPBOARD_ENABLED);
+    term_pwron(mk->term, true);
+    IEQUAL(mk->term->far2l_enabled, false);
+
+    /* Simple requests, known and unknown, and with no reply wanted */
+    far2l_start(mk, SHARED_CLIPBOARD_ENABLED);
+    FAR2L_REQUEST("p\x07");
+    FAR2L_REPLY("\0\x18\x07");
+    FAR2L_REQUEST("?\x08");
+    FAR2L_REPLY(ZERO16 "\x08");
+    FAR2L_REQUEST("p\0");
+    SEQUAL(mk->sent->s, "");
+
+    /* Clipboard operations. Data in two formats stored in the same
+     * session should only empty the clipboard once. */
+    FAR2L_REQUEST("id\x02\0\0\0oc\x01");
+    FAR2L_REPLY("\x01\x01");
+    SEQUAL(mk->clip_log->s, "");
+    FAR2L_REQUEST("hello\x05\0\0\0\x01\0\0\0sc\x02");
+    FAR2L_REPLY("\x01\x02");
+    SEQUAL(mk->clip_log->s, "empty;set(1,hello);");
+    FAR2L_REQUEST("V\x01\0\0\0\x23\xC1\0\0sc\x03");
+    FAR2L_REPLY("\x01\x03");
+    SEQUAL(mk->clip_log->s, "set(c123,V);");
+    FAR2L_REQUEST("cc\x04");
+    FAR2L_REPLY("\x01\x04");
+    FAR2L_REQUEST("id\x02\0\0\0oc\x01");
+    FAR2L_REQUEST("ec\x05");
+    FAR2L_REPLY("\x01\x05");
+    SEQUAL(mk->clip_log->s, "empty;");
+    FAR2L_REQUEST("x\x01\0\0\0\x01\0\0\0sc\x06");
+    SEQUAL(mk->clip_log->s, "set(1,x);");
+    FAR2L_REQUEST("\x01\0\0\0gc\x07");
+    FAR2L_REPLY("secret\x06\0\0\0\x07");
+    FAR2L_REQUEST("\x01\0\0\0ac\x08");
+    FAR2L_REPLY("\x01\x08");
+    FAR2L_REQUEST("Fmt\x03\0\0\0rc\x09");
+    FAR2L_REPLY("\x23\xC1\0\0\x09");
+    SEQUAL(mk->clip_log->s, "register(Fmt);");
+
+    /* Malformed requests: bad lengths, truncated at every point, and
+     * invalid base64. All but the last must still get a reply, and
+     * none may touch the clipboard. */
+    FAR2L_REQUEST("Fmt\xFF\xFF\xFF\x7Frc\x0A");
+    FAR2L_REPLY("\0\0\0\0\x0A");
+    SEQUAL(mk->clip_log->s, "");
+    FAR2L_REQUEST("Fmt\xFF\xFF\xFF\xFFrc\x0A");
+    FAR2L_REPLY("\0\0\0\0\x0A");
+    FAR2L_REQUEST("hello\x06\0\0\0\x01\0\0\0sc\x0B");
+    FAR2L_REPLY("\0\x0B");
+    SEQUAL(mk->clip_log->s, "");
+    FAR2L_REQUEST("\0\0sc\x0C");
+    FAR2L_REPLY("\0\x0C");
+    FAR2L_REQUEST("gc\x0D");
+    FAR2L_REPLY("\0\0\0\0\x0D");
+    FAR2L_REQUEST("c\x0E");
+    FAR2L_REPLY(ZERO16 "\x0E");
+    FAR2L_REQUEST("\x0F");
+    FAR2L_REPLY("\x0F");
+    FAR2L_REQUEST("");
+    SEQUAL(mk->sent->s, "");
+    term_datapl(mk->term, PTRLEN_LITERAL("\033_far2l:!!!!\007"));
+    SEQUAL(mk->sent->s, "");
+
+    /* Limit on registering clipboard formats */
+    for (int i = 0; i < 100; i++)
+        FAR2L_REQUEST("Fmt\x03\0\0\0rc\x09");
+    FAR2L_REPLY("\0\0\0\0\x09");
+    SEQUAL(mk->clip_log->s, "");
+
+    /* No access to the clipboard if it's disabled */
+    far2l_start(mk, SHARED_CLIPBOARD_DISABLED);
+    FAR2L_REQUEST("id\x02\0\0\0oc\x01");
+    FAR2L_REPLY("\xFF\x01");
+    FAR2L_REQUEST("\x01\0\0\0gc\x02");
+    FAR2L_REPLY("\0\0\0\0\x02");
+    FAR2L_REQUEST("\x01\0\0\0ac\x02");
+    FAR2L_REPLY("\0\x02");
+    SEQUAL(mk->clip_log->s, "");
+
+    /* Asking the user, who agrees: no access until they're asked, only
+     * ask once, and ask again next time far2l starts. */
+    mk->clip_answer = true;
+    far2l_start(mk, SHARED_CLIPBOARD_ASK);
+    FAR2L_REQUEST("\x01\0\0\0gc\x02");
+    FAR2L_REPLY("\0\0\0\0\x02");
+    FAR2L_REQUEST("ec\x02");
+    FAR2L_REPLY("\0\x02");
+    SEQUAL(mk->clip_log->s, "");
+    FAR2L_REQUEST("id\x02\0\0\0oc\x01");
+    FAR2L_REPLY("\x01\x01");
+    SEQUAL(mk->clip_log->s, "ask;");
+    FAR2L_REQUEST("id\x02\0\0\0oc\x01");
+    SEQUAL(mk->clip_log->s, "");
+    FAR2L_REQUEST("\x01\0\0\0gc\x02");
+    FAR2L_REPLY("secret\x06\0\0\0\x02");
+    term_datapl(mk->term, PTRLEN_LITERAL("\033_far2l1\007"));
+    FAR2L_REQUEST("id\x02\0\0\0oc\x01");
+    SEQUAL(mk->clip_log->s, "ask;");
+
+    /* If the user refuses, that sticks until the terminal is reset */
+    mk->clip_answer = false;
+    far2l_start(mk, SHARED_CLIPBOARD_ASK);
+    FAR2L_REQUEST("id\x02\0\0\0oc\x01");
+    FAR2L_REPLY("\xFF\x01");
+    SEQUAL(mk->clip_log->s, "ask;");
+    term_datapl(mk->term, PTRLEN_LITERAL("\033_far2l0\007\033_far2l1\007"));
+    FAR2L_REQUEST("id\x02\0\0\0oc\x01");
+    FAR2L_REPLY("\xFF\x01");
+    SEQUAL(mk->clip_log->s, "");
+
+    /* Data much bigger than the normal OSC limit, after which we should
+     * release the memory */
+    far2l_start(mk, SHARED_CLIPBOARD_ENABLED);
+    size_t len = 3000000;
+    strbuf *big = strbuf_new();
+    memset(strbuf_append(big, len), 'x', len);
+    for (int i = 0; i < 4; i++)
+        put_byte(big, (len >> (8*i)) & 0xFF);
+    put_datapl(big, PTRLEN_LITERAL("\x01\0\0\0sc\x03"));
+    far2l_request_pl(mk, ptrlen_from_strbuf(big));
+    FAR2L_REPLY("\x01\x03");
+    SEQUAL(mk->clip_log->s, "empty;set(1,len=3000000);");
+    IEQUAL(mk->term->osc_size, OSC_STR_MAX);
+
+    /* But other OSC-like sequences are still limited in size, and
+     * aborting a big one doesn't break anything */
+    strbuf_clear(mk->title);
+    term_datapl(mk->term, PTRLEN_LITERAL("\033]0;"));
+    term_datapl(mk->term, ptrlen_from_strbuf(big));
+    IEQUAL(mk->term->osc_size, OSC_STR_MAX);
+    term_datapl(mk->term, PTRLEN_LITERAL("\r\033_far2l:"));
+    for (int i = 0; i < 100; i++)
+        term_datapl(mk->term, PTRLEN_LITERAL("0123456789012345678901234567"
+                                             "8901234567890123456789"));
+    term_datapl(mk->term, PTRLEN_LITERAL("\r"));
+    strbuf_free(big);
+    FAR2L_REQUEST("p\x07");
+    FAR2L_REPLY("\0\x18\x07");
+
+    /* Sending an input event */
+    strbuf_clear(mk->sent);
+    far2l_send_event(mk->term, PTRLEN_LITERAL("abc"));
+    SEQUAL(mk->sent->s, "\033_f2lYWJj\007");
+}
+
 int main(void)
 {
     Mock *mk = mock_new();
     mk->term = term_init(mk->conf, mk->ucsdata, &mk->tw);
+    mk->ldisc = ldisc_create(mk->conf, mk->term, &mk->backend, &mk->seat);
 
     test_hello_world(mk);
     test_wrap(mk);
     test_nonwrap(mk);
     test_wintitle(mk);
+    test_far2l(mk);
 
     bool failed = mk->any_test_failed;
     mock_free(mk);

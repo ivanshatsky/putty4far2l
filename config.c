@@ -2203,6 +2203,13 @@ void setup_config_box(struct controlbox *b, bool midsession,
     ctrl_checkbox(s, "Disable bracketed paste mode",
                   'p', HELPCTX(features_bracketed_paste), conf_checkbox_handler,
                   I(CONF_no_bracketed_paste));
+    ctrl_radiobuttons(s, "Shared clipboard (far2l extensions):", 'f', 3,
+                      HELPCTX(no_help),
+                      conf_radiobutton_handler,
+                      I(CONF_shared_clipboard),
+                      "Disabled", I(SHARED_CLIPBOARD_DISABLED),
+                      "Enabled", I(SHARED_CLIPBOARD_ENABLED),
+                      "Ask user", I(SHARED_CLIPBOARD_ASK));
 
     /*
      * The Window panel.

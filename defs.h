@@ -137,6 +137,7 @@ typedef struct cmdline_get_passwd_input_state cmdline_get_passwd_input_state;
 
 typedef struct TermWin TermWin;
 typedef struct TermWinVtable TermWinVtable;
+typedef struct Far2lWinVtable Far2lWinVtable;
 
 typedef struct Ssh Ssh;
 

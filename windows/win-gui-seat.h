@@ -150,6 +150,11 @@ struct WinGuiSeat {
 
 extern const LogPolicyVtable win_gui_logpolicy_vt; /* in dialog.c */
 
+/* in far2l.c */
+extern const Far2lWinVtable windows_far2l_vt;
+bool far2l_key_event(WinGuiSeat *wgs, UINT message, WPARAM wParam,
+                     LPARAM lParam);
+
 static inline void wgs_link(WinGuiSeat *wgs)
 {
     wgs->wgslistnode.prev = wgslisthead.prev;

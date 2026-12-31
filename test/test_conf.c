@@ -827,6 +827,8 @@ void test_simple(void)
     test_str_simple(CONF_printer, "Printer", "");
     test_bool_simple(CONF_no_arabicshaping, "DisableArabicShaping", false);
     test_bool_simple(CONF_no_bidi, "DisableBidi", false);
+    test_int_simple(CONF_shared_clipboard, "SharedClipboard",
+                    SHARED_CLIPBOARD_ASK);
     test_bool_simple(CONF_ansi_colour, "ANSIColour", true);
     test_bool_simple(CONF_xterm_256_colour, "Xterm256Colour", true);
     test_bool_simple(CONF_true_colour, "TrueColour", true);

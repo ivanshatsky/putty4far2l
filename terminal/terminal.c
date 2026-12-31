@@ -1422,6 +1422,7 @@ static void term_schedule_vbell(Terminal *term, bool already_started,
  */
 static void power_on(Terminal *term, bool clear)
 {
+    far2l_reset(term);
     term->alt_x = term->alt_y = 0;
     term->savecurs.x = term->savecurs.y = 0;
     term->alt_savecurs.x = term->alt_savecurs.y = 0;
@@ -1675,6 +1676,7 @@ static void term_copy_stuff_from_conf(Terminal *term)
     term->xterm_mouse_forbidden = conf_get_bool(term->conf, CONF_no_mouse_rep);
     term->xterm_256_colour = conf_get_bool(term->conf, CONF_xterm_256_colour);
     term->true_colour = conf_get_bool(term->conf, CONF_true_colour);
+    far2l_reset_clipboard(term);
 
     /*
      * Parse the control-character escapes in the configured
@@ -2095,6 +2097,9 @@ Terminal *term_init(Conf *myconf, struct unicode_data *ucsdata, TermWin *win)
 
     term->bidi_ctx = bidi_new_context();
 
+    term->osc_size = OSC_STR_MAX;
+    term->osc_string = snewn(term->osc_size + 1, char);
+
     palette_reset(term, false);
 
     return term;
@@ -2162,6 +2167,8 @@ void term_free(Terminal *term)
         term_userpass_state_free(term->userpass_state);
 
     freetermline(term->preedit_termline);
+
+    sfree(term->osc_string);
 
     sfree(term);
 }
@@ -3189,6 +3196,37 @@ static void toggle_mode(Terminal *term, int mode, int query, bool state)
  * Process an OSC or similar sequence, with a whole embedded string,
  * like setting the window title or icon name.
  */
+/* Get ready to accumulate a new OSC-like string, releasing the memory
+ * used by the previous one if it was unusually big. */
+static void osc_start(Terminal *term)
+{
+    if (term->osc_size > OSC_STR_MAX) {
+        term->osc_size = OSC_STR_MAX;
+        sfree(term->osc_string);
+        term->osc_string = snewn(term->osc_size + 1, char);
+    }
+    term->osc_strlen = 0;
+    term->osc_overflow = false;
+}
+
+static void osc_append(Terminal *term, char c)
+{
+    if (term->osc_strlen >= term->osc_size) {
+        if (term->osc_type != OSCLIKE_APC ||
+            term->osc_size >= FAR2L_APC_MAX ||
+            !ptrlen_startswith(
+                make_ptrlen(term->osc_string, term->osc_strlen),
+                PTRLEN_LITERAL(FAR2L_APC_PREFIX), NULL)) {
+            term->osc_overflow = true;
+            return;
+        }
+        term->osc_size = min(term->osc_size * 2, FAR2L_APC_MAX);
+        term->osc_string = sresize(
+            term->osc_string, term->osc_size + 1, char);
+    }
+    term->osc_string[term->osc_strlen++] = c;
+}
+
 static void do_osc(Terminal *term)
 {
     switch (term->osc_type) {
@@ -3240,8 +3278,14 @@ static void do_osc(Terminal *term)
             break;
         }
         break;
+      case OSCLIKE_APC:
+        /* The only APC sequences we support are the far2l extensions. */
+        if (!term->osc_overflow)
+            far2l_apc(term, make_ptrlen(term->osc_string, term->osc_strlen));
+        osc_start(term);               /* might free a lot of memory */
+        break;
       default:
-        /* DCS, APC, SOS and PM are recognised as control sequences but
+        /* DCS, SOS and PM are recognised as control sequences but
          * ignored. PuTTY implements no support for any of them. */
         break;
     }
@@ -4125,7 +4169,7 @@ static void term_out(Terminal *term, bool called_from_term_data)
                     compatibility(OTHER);
                     term->termstate = SEEN_OSC;
                     term->osc_type = OSCLIKE_OSC;
-                    term->osc_strlen = 0;
+                    osc_start(term);
                     term->esc_args[0] = 0;
                     term->esc_nargs = 1;
                     break;
@@ -4144,7 +4188,13 @@ static void term_out(Terminal *term, bool called_from_term_data)
                     term->osc_type = (c == 'P' ? OSCLIKE_DCS :
                                       c == 'X' ? OSCLIKE_SOS :
                                       c == '^' ? OSCLIKE_PM : OSCLIKE_APC);
-                    term->osc_strlen = 0;
+                    osc_start(term);
+                    if (term->osc_type == OSCLIKE_APC) {
+                        /* We look at the contents of these, so we need
+                         * the whole string, without SEEN_OSC looking
+                         * for numeric arguments at the start of it. */
+                        term->termstate = OSC_STRING;
+                    }
                     term->esc_args[0] = 0;
                     term->esc_nargs = 1;
                     break;
@@ -5390,8 +5440,7 @@ static void term_out(Terminal *term, bool called_from_term_data)
                 }
 
                 /* Anything else gets added to the string */
-                if (term->osc_strlen < OSC_STR_MAX)
-                    term->osc_string[term->osc_strlen++] = (char)c;
+                osc_append(term, (char)c);
                 break;
               case OSC_MAYBE_ST_UTF8:
                 /* In UTF-8 mode, we've seen C2, so are we now seeing
@@ -5405,10 +5454,8 @@ static void term_out(Terminal *term, bool called_from_term_data)
                 /* No, so append the pending C2 byte to the OSC string
                  * followed by the current character, and go back to
                  * OSC string accumulation */
-                if (term->osc_strlen < OSC_STR_MAX)
-                    term->osc_string[term->osc_strlen++] = 0xC2;
-                if (term->osc_strlen < OSC_STR_MAX)
-                    term->osc_string[term->osc_strlen++] = (char)c;
+                osc_append(term, (char)0xC2);
+                osc_append(term, (char)c);
                 term->termstate = OSC_STRING;
                 break;
               case SEEN_OSC_P: {
@@ -7860,8 +7907,11 @@ void term_lost_clipboard_ownership(Terminal *term, int clipboard)
      * Since terminal output is suppressed during drag-selects, we
      * should make sure to write any pending output if one has just
      * finished.
+     *
+     * (But not if we're already doing that, which can happen if this
+     * arrives while far2l_apc is waiting for the user to answer.)
      */
-    term_out(term, false);
+    term_added_data(term, false);
 }
 
 static void term_added_data(Terminal *term, bool called_from_term_data)
