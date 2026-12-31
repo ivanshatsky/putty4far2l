@@ -244,7 +244,9 @@ static bool far2l_clip_get(TermWin *tw, uint32_t format, strbuf *out)
 static void notify_init(WinGuiSeat *wgs, NOTIFYICONDATAW *nid)
 {
     memset(nid, 0, sizeof(*nid));
-    nid->cbSize = sizeof(*nid);
+    /* Not sizeof(*nid): Windows XP rejects the larger structure used
+     * since Vista, and we need none of the fields added there. */
+    nid->cbSize = NOTIFYICONDATAW_V3_SIZE;
     nid->hWnd = wgs->term_hwnd;
     nid->uID = NOTIFY_ICON_ID;
 }
