@@ -11,6 +11,16 @@ add_subdirectory(doc)
 
 add_compile_definitions(HAVE_CMAKE_H)
 
+if(MSVC)
+  option(STATIC_MSVC_CRT "Link the MSVC runtime library statically" OFF)
+  if(STATIC_MSVC_CRT)
+    if(CMAKE_VERSION VERSION_LESS 3.15)
+      message(FATAL_ERROR "STATIC_MSVC_CRT needs CMake 3.15 or later")
+    endif()
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  endif()
+endif()
+
 include_directories(terminal)
 
 add_library(utils STATIC
